@@ -57,12 +57,14 @@ unstable = []
 # Due to Cargo's additive features,
 # downstream users cannot deactivate it once enabled.
 #
-# NOTE: libgit2's builtin SHA256 implementation is not thread-safe.
-# Enable the `https` feature to route hashing through thread-safe OpenSSL impl.
+# libgit2's builtin SHA256 implementation, used on Unix other than macOS without the
+# feature `https`, is thread-safe since libgit2 1.9.7.
 # See https://github.com/rust-lang/git2-rs/issues/1255.
 unstable-sha256 = ["libgit2-sys/unstable-sha256"]
 default = []
 ssh = ["libgit2-sys/ssh", "cred"]
+# libgit2's own clients for http://, https:// and git://. Without this the fork leaves all
+# three out: a remote other than a local one then needs a transport that the caller gives.
 https = ["libgit2-sys/https", "openssl-sys", "openssl-probe", "cred"]
 # Include support for credentials, which pulls in the `url` crate and all its dependencies
 cred = ["dep:url"]

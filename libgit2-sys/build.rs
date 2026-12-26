@@ -152,12 +152,21 @@ The build is now aborting. To disable, unset the variable or use `LIBGIT2_NO_VEN
     // These are activated by features, but they're all unconditionally always
     // compiled apparently and have internal #define's to make sure they're
     // compiled correctly.
-    add_c_files(&mut cfg, "libgit2/src/libgit2/transports");
+    // GWZ: not so the clients for http://, https:// and git://. Without the feature
+    // `https` they are left out, and a remote is reached only through a transport that
+    // the caller gives.
+    add_c_files_if(&mut cfg, "libgit2/src/libgit2/transports", |name| {
+        https || !NETWORK_CLIENTS.contains(&name)
+    });
     add_c_files(&mut cfg, "libgit2/src/libgit2/streams");
 
-    // Always use bundled HTTP parser (llhttp) for now
-    cfg.include("libgit2/deps/llhttp");
-    add_c_files(&mut cfg, "libgit2/deps/llhttp");
+    if https {
+        // Always use bundled HTTP parser (llhttp) for now
+        cfg.include("libgit2/deps/llhttp");
+        add_c_files(&mut cfg, "libgit2/deps/llhttp");
+    } else {
+        cfg.file("no_network_clients.c");
+    }
 
     // external/system xdiff is not yet supported
     cfg.include("libgit2/deps/xdiff");
@@ -277,17 +286,16 @@ The build is now aborting. To disable, unset the variable or use `LIBGIT2_NO_VEN
     cfg.file("libgit2/src/util/hash/sha1dc/sha1.c");
     cfg.file("libgit2/src/util/hash/sha1dc/ubc_check.c");
 
-    if https {
-        if windows {
-            features.push_str("#define GIT_SHA256_WIN32 1\n");
-            cfg.file("libgit2/src/util/hash/win32.c");
-        } else if target.contains("apple") {
-            features.push_str("#define GIT_SHA256_COMMON_CRYPTO 1\n");
-            cfg.file("libgit2/src/util/hash/common_crypto.c");
-        } else {
-            features.push_str("#define GIT_SHA256_OPENSSL 1\n");
-            cfg.file("libgit2/src/util/hash/openssl.c");
-        }
+    // GWZ: only OpenSSL comes with the feature `https`; the other two are part of the system.
+    if windows {
+        features.push_str("#define GIT_SHA256_WIN32 1\n");
+        cfg.file("libgit2/src/util/hash/win32.c");
+    } else if target.contains("apple") {
+        features.push_str("#define GIT_SHA256_COMMON_CRYPTO 1\n");
+        cfg.file("libgit2/src/util/hash/common_crypto.c");
+    } else if https {
+        features.push_str("#define GIT_SHA256_OPENSSL 1\n");
+        cfg.file("libgit2/src/util/hash/openssl.c");
     } else {
         features.push_str("#define GIT_SHA256_BUILTIN 1\n");
         cfg.file("libgit2/src/util/hash/builtin.c");
@@ -310,7 +318,9 @@ The build is now aborting. To disable, unset the variable or use `LIBGIT2_NO_VEN
     println!("cargo:root={}", dst.display());
 
     if target.contains("windows") {
-        println!("cargo:rustc-link-lib=winhttp");
+        if https {
+            println!("cargo:rustc-link-lib=winhttp");
+        }
         println!("cargo:rustc-link-lib=rpcrt4");
         println!("cargo:rustc-link-lib=ole32");
         println!("cargo:rustc-link-lib=crypt32");
@@ -324,6 +334,7 @@ The build is now aborting. To disable, unset the variable or use `LIBGIT2_NO_VEN
         println!("cargo:rustc-link-lib=framework=CoreFoundation");
     }
 
+    println!("cargo:rerun-if-changed=no_network_clients.c");
     println!("cargo:rerun-if-changed=libgit2/include");
     println!("cargo:rerun-if-changed=libgit2/src");
     println!("cargo:rerun-if-changed=libgit2/deps");
@@ -344,7 +355,25 @@ fn cp_r(from: impl AsRef<Path>, to: impl AsRef<Path>) {
     }
 }
 
+/// What libgit2 has for http://, https:// and git://, in `transports`.
+const NETWORK_CLIENTS: &[&str] = &[
+    "auth.c",
+    "auth_gssapi.c",
+    "auth_ntlmclient.c",
+    "auth_sspi.c",
+    "git.c",
+    "http.c",
+    "httpclient.c",
+    "httpparser.c",
+    "winhttp.c",
+];
+
 fn add_c_files(build: &mut cc::Build, path: impl AsRef<Path>) {
+    add_c_files_if(build, path, |_| true)
+}
+
+/// Those files in `path` whose name `wanted` takes.
+fn add_c_files_if(build: &mut cc::Build, path: impl AsRef<Path>, wanted: impl Fn(&str) -> bool) {
     let path = path.as_ref();
     if !path.exists() {
         panic!("Path {} does not exist", path.display());
@@ -358,7 +387,9 @@ fn add_c_files(build: &mut cc::Build, path: impl AsRef<Path>) {
         let path = e.path();
         if e.file_type().unwrap().is_dir() {
             // skip dirs for now
-        } else if path.extension().and_then(|s| s.to_str()) == Some("c") {
+        } else if path.extension().and_then(|s| s.to_str()) == Some("c")
+            && wanted(&e.file_name().to_string_lossy())
+        {
             build.file(&path);
         }
     }
