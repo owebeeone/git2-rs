@@ -6,14 +6,24 @@ and is published first, from the same tag; gwz-git2 asks for it exactly. Gearu c
 its candidate before committing it, and `cargo package` refuses uncommitted files, so
 packaging is the exact stage (`--exact`), run on the release commit.
 
+A version that crates.io has must hold the sources that are here, or the release would
+skip it and publish nothing of what changed: a changed package needs a new version. The
+exact stage compares them, once it has made the packages.
+
 The vendored libgit2 must be the pinned commit. Changing the pin is a decision of
 its own: edit PINNED_LIBGIT2 with it.
 """
 import argparse
+import io
+import json
 import subprocess
 import sys
+import tarfile
 import tomllib
+import urllib.error
+import urllib.request
 from pathlib import Path
+from urllib.parse import quote
 
 PINNED_LIBGIT2 = "b172e3d187a4b6866fd9f696f40a1b8e7f56d348"
 SUBMODULE = "libgit2-sys/libgit2"
@@ -21,6 +31,9 @@ API_MANIFEST = "Cargo.toml"
 SYS_MANIFEST = "libgit2-sys/Cargo.toml"
 SYS_PACKAGE = "gwz-libgit2-sys"
 API_PACKAGE = "gwz-git2"
+DOWNLOADS = "https://static.crates.io/crates"
+# What cargo writes, each version of it in its way. `Cargo.toml.orig` is the manifest as written.
+NOT_SOURCE = {".cargo_vcs_info.json", "Cargo.lock", "Cargo.toml"}
 
 
 def load(root, relative):
@@ -68,6 +81,40 @@ def problems(root, version, gitlink=read_gitlink):
     return found
 
 
+def fetch(name, version):
+    """The package that crates.io has, or None."""
+    url = f"{DOWNLOADS}/{name}/{name}-{quote(version)}.crate"
+    request = urllib.request.Request(url, headers={"User-Agent": "gwz-git2-release"})
+    try:
+        with urllib.request.urlopen(request, timeout=60) as answer:
+            return answer.read()
+    except urllib.error.HTTPError as error:
+        if error.code in (403, 404):
+            return None
+        raise
+
+
+def source(package):
+    with tarfile.open(fileobj=io.BytesIO(package), mode="r:gz") as archive:
+        files = {file.name.split("/", 1)[1]: archive.extractfile(file).read() for file in archive if file.isfile()}
+    return {name: text for name, text in files.items() if name not in NOT_SOURCE}
+
+
+def changed(root, fetch=fetch):
+    """The packages, made by the exact stage, whose version crates.io has with other sources."""
+    command = ["cargo", "metadata", "--no-deps", "--locked", "--format-version", "1"]
+    metadata = json.loads(subprocess.check_output(command, cwd=root))
+    folder = Path(metadata["target_directory"]) / "package"
+    found = []
+    for manifest in (SYS_MANIFEST, API_MANIFEST):
+        package = load(root, manifest)["package"]
+        name, version = package["name"], package["version"]
+        here, there = (folder / f"{name}-{version}.crate").read_bytes(), fetch(name, version)
+        if there is not None and source(here) != source(there):
+            found.append(f"crates.io has {name} {version} with other sources; it needs a new version")
+    return found
+
+
 def gates(exact):
     """Each gate's command, in order."""
     checkout = ["git", "submodule", "update", "--init", SUBMODULE]
@@ -79,17 +126,20 @@ def gates(exact):
     return [checkout, ["cargo", "test", "--locked"]]
 
 
-def check(root, version, run=subprocess.run, exact=False, gitlink=read_gitlink):
-    found = problems(root, version, gitlink)
+def refused(found):
     for message in found:
         print(f"release refused: {message}", file=sys.stderr)
-    if found:
+    return bool(found)
+
+
+def check(root, version, run=subprocess.run, exact=False, gitlink=read_gitlink, changed=changed):
+    if refused(problems(root, version, gitlink)):
         return 1
     for command in gates(exact):
         result = run(command, cwd=root, check=False)
         if result.returncode != 0:
             return result.returncode
-    return 0
+    return int(exact and refused(changed(root)))
 
 
 def main():

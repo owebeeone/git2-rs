@@ -6,8 +6,10 @@ than the sys manifest carries, or when the vendored libgit2 is not the pinned
 commit. Then it runs the gates in order and stops at the first that fails.
 Packaging is the exact stage, on the release commit, because `cargo package`
 refuses uncommitted files."""
+import io
 from pathlib import Path
 import subprocess
+import tarfile
 import tempfile
 import unittest
 
@@ -95,12 +97,42 @@ class ReleaseCheckTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             run = Recorder()
             self.assertEqual(
-                release_checks.check(repository(directory), "0.21.0", run, exact=True, gitlink=pinned), 0
+                release_checks.check(
+                    repository(directory), "0.21.0", run, exact=True, gitlink=pinned, changed=lambda _root: []
+                ),
+                0,
             )
         self.assertEqual(run.commands, [
             ["git", "submodule", "update", "--init", "libgit2-sys/libgit2"],
             ["cargo", "publish", "--dry-run", "--locked", "-p", "gwz-libgit2-sys", "-p", "gwz-git2"],
         ])
+
+    def test_a_version_that_was_published_with_other_sources_is_refused_in_the_exact_stage(self):
+        def other(_root: Path) -> list[str]:
+            return ["other sources"]
+
+        for exact, status in ((False, 0), (True, 1)):
+            with tempfile.TemporaryDirectory() as directory:
+                root = repository(directory)
+                code = release_checks.check(root, "0.21.0", Recorder(), exact=exact, gitlink=pinned, changed=other)
+            self.assertEqual(code, status)
+
+    def test_a_package_is_compared_by_its_sources(self):
+        def package(**files: str) -> bytes:
+            made = io.BytesIO()
+            with tarfile.open(fileobj=made, mode="w:gz") as archive:
+                for name, text in files.items():
+                    entry = tarfile.TarInfo(f"x-1/{name.replace('__', '.')}")
+                    entry.size = len(text)
+                    archive.addfile(entry, io.BytesIO(text.encode()))
+            return made.getvalue()
+
+        one = release_checks.source(package(build__rs="a", __cargo_vcs_info__json="1", Cargo__lock="1"))
+        same = release_checks.source(package(build__rs="a", __cargo_vcs_info__json="2", Cargo__lock="2"))
+        other = release_checks.source(package(build__rs="b", __cargo_vcs_info__json="1", Cargo__lock="1"))
+        self.assertEqual(one, {"build.rs": b"a"})
+        self.assertEqual(one, same)
+        self.assertNotEqual(one, other)
 
     def test_the_first_failing_gate_ends_the_check_with_its_status(self):
         with tempfile.TemporaryDirectory() as directory:

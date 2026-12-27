@@ -157,4 +157,6 @@ gearu release VERSION --push --github-release
 
 The candidate stage runs `cargo test --locked`. The exact stage runs
 `cargo publish --dry-run --locked -p gwz-libgit2-sys -p gwz-git2` on the release commit.
+It then refuses a package whose version crates.io has with other sources: `release.yml`
+would skip it, and the change would never be published. Give it a new version.
 `release.yml` reruns both on the tag before it publishes.
