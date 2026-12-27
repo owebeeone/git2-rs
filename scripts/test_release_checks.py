@@ -6,12 +6,18 @@ than the sys manifest carries, or when the vendored libgit2 is not the pinned
 commit. Then it runs the gates in order and stops at the first that fails.
 Packaging is the exact stage, on the release commit, because `cargo package`
 refuses uncommitted files."""
+import contextlib
+import functools
+import http.server
 import io
+import os
 from pathlib import Path
 import subprocess
 import tarfile
 import tempfile
+import threading
 import unittest
+import unittest.mock
 
 import release_checks
 
@@ -60,6 +66,32 @@ def moved(_root: Path) -> str:
     return "0" * 40
 
 
+@contextlib.contextmanager
+def empty_registry(directory: str):
+    """The environment for a cargo that knows only a registry without packages, on this machine."""
+    index = Path(directory) / "index"
+    index.mkdir()
+    (index / "config.json").write_text('{"dl": "http://127.0.0.1:1", "api": "http://127.0.0.1:1"}')
+
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=index))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    kept = {name: value for name, value in os.environ.items() if not name.startswith(("CARGO_", "GIT_"))}
+    try:
+        yield kept | {
+            "CARGO_HOME": str(Path(directory) / "cargo"),
+            "CARGO_REGISTRIES_EMPTY_INDEX": f"sparse+http://127.0.0.1:{server.server_port}/",
+            "CARGO_REGISTRIES_EMPTY_TOKEN": "none",
+            "RUSTUP_HOME": os.environ.get("RUSTUP_HOME", str(Path.home() / ".rustup")),
+        }
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 class ReleaseCheckTests(unittest.TestCase):
     def refused(self, root: Path, version: str, gitlink=pinned) -> None:
         for exact in (False, True):
@@ -105,7 +137,60 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertEqual(run.commands, [
             ["git", "submodule", "update", "--init", "libgit2-sys/libgit2"],
             ["cargo", "publish", "--dry-run", "--locked", "-p", "gwz-libgit2-sys", "-p", "gwz-git2"],
+            ["cargo", "package", "--no-verify", "--locked", "-p", "gwz-libgit2-sys", "-p", "gwz-git2"],
         ])
+
+    def test_the_exact_stages_own_commands_make_what_is_compared(self):
+        with tempfile.TemporaryDirectory() as directory, empty_registry(directory) as registry:
+            root = Path(directory) / "work"
+            root.mkdir()
+            repository(str(root))
+            for manifest in ("Cargo.toml", "libgit2-sys/Cargo.toml"):
+                text = (root / manifest).read_text().replace(
+                    "[package]\n", '[package]\nedition = "2021"\nlicense = "MIT"\ndescription = "x"\n', 1
+                )
+                (root / manifest).write_text(text.replace('path = "libgit2-sys"', 'path = "libgit2-sys", registry = "empty"'))
+            with (root / "Cargo.toml").open("a") as manifest:
+                manifest.write('\n[workspace]\nmembers = ["libgit2-sys"]\n')
+            for folder in ("src", "libgit2-sys/src"):
+                (root / folder).mkdir()
+                (root / folder / "lib.rs").write_text("")
+            (root / ".gitignore").write_text("/target\n")
+
+            def run(command, *, cwd, check=False):
+                if command[:2] == ["git", "submodule"]:
+                    return subprocess.CompletedProcess(command, 0)
+                if command[1] in ("publish", "package"):
+                    command = [*command, "--registry", "empty"]
+                return subprocess.run(command, cwd=cwd, check=check, env=registry, capture_output=True)
+
+            def commit():
+                run(["git", "add", "-A"], cwd=root, check=True)
+                person = ["-c", "user.name=t", "-c", "user.email=t@t"]
+                run(["git", *person, "commit", "-q", "-m", "x"], cwd=root, check=True)
+
+            def stage(there) -> int:
+                def compared(root: Path) -> list[str]:
+                    with unittest.mock.patch.dict(os.environ, registry, clear=True):
+                        return release_checks.changed(root, lambda name, _version: there.get(name))
+
+                return release_checks.check(root, "0.21.0", run, exact=True, gitlink=pinned, changed=compared)
+
+            def made() -> dict[str, bytes]:
+                names = (("gwz-git2", "0.21.0"), ("gwz-libgit2-sys", "0.18.8+1.9.7"))
+                return {name: (root / f"target/package/{name}-{version}.crate").read_bytes() for name, version in names}
+
+            run(["cargo", "generate-lockfile"], cwd=root, check=True)
+            run(["git", "init", "-q"], cwd=root, check=True)
+            commit()
+            self.assertEqual(stage({}), 0, "crates.io has neither")
+            published = made()
+            self.assertEqual(stage(published), 0, "crates.io has the same")
+            # The packages of the stage before are still there.
+            (root / "libgit2-sys/src/lib.rs").write_text("// changed\n")
+            commit()
+            self.assertEqual(stage(published), 1, "crates.io has other sources")
+            self.assertEqual(stage(made()), 0)
 
     def test_a_version_that_was_published_with_other_sources_is_refused_in_the_exact_stage(self):
         def other(_root: Path) -> list[str]:

@@ -122,6 +122,9 @@ def gates(exact):
         return [
             checkout,
             ["cargo", "publish", "--dry-run", "--locked", "-p", SYS_PACKAGE, "-p", API_PACKAGE],
+            # The dry run keeps what it makes to itself. This writes the packages that are compared,
+            # also over older ones.
+            ["cargo", "package", "--no-verify", "--locked", "-p", SYS_PACKAGE, "-p", API_PACKAGE],
         ]
     return [checkout, ["cargo", "test", "--locked"]]
 
