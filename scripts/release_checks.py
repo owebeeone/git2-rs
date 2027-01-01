@@ -25,7 +25,7 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import quote
 
-PINNED_LIBGIT2 = "b172e3d187a4b6866fd9f696f40a1b8e7f56d348"
+PINNED_LIBGIT2 = "48aba9732044a47cdf925a56a158985989804480"
 SUBMODULE = "libgit2-sys/libgit2"
 API_MANIFEST = "Cargo.toml"
 SYS_MANIFEST = "libgit2-sys/Cargo.toml"
