@@ -364,9 +364,9 @@ impl Ord for Oid {
 
 impl Hash for Oid {
     fn hash<H: Hasher>(&self, into: &mut H) {
-        #[cfg(feature = "unstable-sha256")]
-        self.raw.kind.hash(into);
-        self.raw.id.hash(into)
+        // Only the bytes that `eq` compares. Behind a SHA1 id in a buffer for SHA256,
+        // libgit2 leaves whatever was in the memory.
+        self.as_bytes().hash(into)
     }
 }
 
@@ -400,6 +400,18 @@ mod tests {
     use crate::ObjectFormat;
     use crate::ObjectType;
     use tempfile::TempDir;
+
+    #[test]
+    #[cfg(feature = "unstable-sha256")]
+    fn equal_ids_have_equal_hashes_whatever_lies_behind_them() {
+        let clean = Oid::from_str("decbf2be529ab6557d5429922251e5ee36519817").unwrap();
+        let mut raw = clean.raw;
+        raw.id[raw::GIT_OID_SHA1_SIZE..].fill(0xa5);
+        let other = Oid { raw };
+        assert_eq!(clean, other);
+        let ids: std::collections::HashSet<Oid> = [clean, other].into_iter().collect();
+        assert_eq!(ids.len(), 1);
+    }
 
     #[test]
     fn conversions() {
