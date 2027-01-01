@@ -8,7 +8,7 @@ github_repo = "owebeeone/git2-rs"
 
 [rust]
 # One tag, two packages (plan S2.2). The tag's version is gwz-git2's. gwz-libgit2-sys
-# keeps its own version, 0.18.9+1.9.7, which gearu does not touch: change it by hand,
+# keeps its own version, 0.18.10+1.9.7, which gearu does not touch: change it by hand,
 # together with gwz-git2's `=` requirement on it (scripts/release_checks.py checks the
 # pair). release.yml publishes the sys package first, then gwz-git2, from this tag.
 manifests = ["Cargo.toml"]

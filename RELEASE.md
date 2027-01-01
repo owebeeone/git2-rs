@@ -124,7 +124,7 @@ package publication and documentation deployment where configured.
 ## Publishing the fork's two packages
 
 One tag publishes two crates. `gearu release VERSION` tags `vVERSION`, and VERSION is
-`gwz-git2`'s version. `gwz-libgit2-sys` keeps its own version (`0.18.9+1.9.7`), which
+`gwz-git2`'s version. `gwz-libgit2-sys` keeps its own version (`0.18.10+1.9.7`), which
 gearu does not manage: change it by hand, together with `gwz-git2`'s exact (`=`)
 requirement on it. `scripts/release_checks.py` refuses a release when the pair
 disagrees. `.github/workflows/release.yml` publishes `gwz-libgit2-sys` first, then

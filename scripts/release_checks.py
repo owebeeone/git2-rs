@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Release checks for the git2-rs fork's two packages, which share one tag.
 
-The tag's version is gwz-git2's. gwz-libgit2-sys keeps its own version (0.18.9+1.9.7)
+The tag's version is gwz-git2's. gwz-libgit2-sys keeps its own version (0.18.10+1.9.7)
 and is published first, from the same tag; gwz-git2 asks for it exactly. Gearu checks
 its candidate before committing it, and `cargo package` refuses uncommitted files, so
 packaging is the exact stage (`--exact`), run on the release commit.
